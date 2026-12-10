@@ -31,16 +31,36 @@ float evalHeightOpticalDepth(float y0, float y1, float dist, float density, floa
     return density * dist * exp(-minExp) * phi;
 }
 
-// Windowed inverse-square distance attenuation matching Light.glsl, with soft core guard for mid-air sampling.
-float evalVolumetricLightAttenuation(float distSq, float cutoffDistance) {
-    float atten = 1.0 / max(distSq, 0.04);
-    if (cutoffDistance > 0.0) {
-        float invDist = 1.0 / cutoffDistance;
-        float factor = min((distSq * invDist) * invDist, 1.0);
-        float smoothFactor = 1.0 - factor * factor;
-        atten *= smoothFactor * smoothFactor;
+// Smooth range cutoff window matching Light.glsl (used with equi-angular sampling where 1/distSq cancels analytically).
+float evalVolumetricRangeWindow(float distSq, float cutoffDistance) {
+    if (cutoffDistance <= 0.0) {
+        return 1.0;
     }
-    return atten;
+    float invDist = 1.0 / cutoffDistance;
+    float factor = min((distSq * invDist) * invDist, 1.0);
+    float smoothFactor = 1.0 - factor * factor;
+    return smoothFactor * smoothFactor;
+}
+
+// Kulla & Fajardo (2012) equi-angular sampling setup for PointLight / SpotLight ray segments.
+void setupEquiAngularSpan(
+    vec3 rayOrigin,
+    vec3 rayDir,
+    vec3 lightPos,
+    float segStart,
+    float segEnd,
+    out float tClosest,
+    out float perpDist,
+    out float theta0,
+    out float dTheta,
+    float stepCount
+) {
+    tClosest = dot(lightPos - rayOrigin, rayDir);
+    vec3 closestOffset = (rayOrigin + rayDir * tClosest) - lightPos;
+    perpDist = sqrt(max(dot(closestOffset, closestOffset), 0.04));
+    theta0 = atan(segStart - tClosest, perpDist);
+    float theta1 = atan(segEnd - tClosest, perpDist);
+    dTheta = (theta1 - theta0) / stepCount;
 }
 
 // Cauchy relative-depth bilateral weight (s = 12 => s^2 = 144).
@@ -91,11 +111,27 @@ float evalLocalFogVolumeShapeDensity(
     float edgeFalloff,
     float heightFalloff
 ) {
-    float distNorm = shape > 0.5 ? length(q) : max(max(abs(q.x), abs(q.y)), abs(q.z));
-    if (distNorm >= 1.0) {
-        return 0.0;
+    float edgeWeight = 1.0;
+    if (shape > 0.5) {
+        float distNorm = length(q);
+        if (distNorm >= 1.0) {
+            return 0.0;
+        }
+        if (edgeFalloff > 1e-4) {
+            float w = smoothstep(1.0, max(1.0 - edgeFalloff, 0.0), distNorm);
+            edgeWeight = w * w;
+        }
+    } else {
+        vec3 aq = abs(q);
+        if (max(max(aq.x, aq.y), aq.z) >= 1.0) {
+            return 0.0;
+        }
+        if (edgeFalloff > 1e-4) {
+            float inner = max(1.0 - edgeFalloff, 0.0);
+            vec3 w = smoothstep(vec3(1.0), vec3(inner), aq);
+            edgeWeight = w.x * w.y * w.z;
+        }
     }
-    float edgeWeight = edgeFalloff > 1e-4 ? smoothstep(1.0, max(1.0 - edgeFalloff, 0.0), distNorm) : 1.0;
     float heightWeight = heightFalloff > 1e-4 ? exp(-heightFalloff * (q.y * 0.5 + 0.5) * 4.0) : 1.0;
     return peakDensity * edgeWeight * heightWeight;
 }

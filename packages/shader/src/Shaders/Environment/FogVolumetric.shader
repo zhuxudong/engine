@@ -539,18 +539,27 @@ Shader "Environment/FogVolumetric" {
               continue;
             }
 
-            float segLen = segEnd - segStart;
-            float ldt = segLen / float(VL_LOCAL_STEPS);
             float ySeg0 = rayOrigin.y + rayDir.y * segStart;
             float trans = exp(-evalHeightOpticalDepth(yStart, ySeg0, segStart - tStart, density, baseHeight, heightFalloff));
             vec3 lightColor = material_VLPointColor[li].rgb;
             vec3 baseColor = material_VLPointBaseColor[li].rgb;
 
-            float lt = segStart + jitter * ldt;
-            vec3 lp = rayOrigin + rayDir * lt;
-            vec3 lStep = rayDir * ldt;
+            float tClosest;
+            float perpDist;
+            float theta0;
+            float dTheta;
+            setupEquiAngularSpan(rayOrigin, rayDir, lightPos, segStart, segEnd, tClosest, perpDist, theta0, dTheta, float(VL_LOCAL_STEPS));
+            float eqBase = dTheta / perpDist;
+            float tPrev = segStart;
 
             for (int s = 0; s < VL_LOCAL_STEPS; s++) {
+              float thetaNext = theta0 + float(s + 1) * dTheta;
+              float tNext = (s == VL_LOCAL_STEPS - 1) ? segEnd : clamp(tClosest + perpDist * tan(thetaNext), tPrev, segEnd);
+              float ldt = max(tNext - tPrev, 0.0);
+              float thetaS = theta0 + (float(s) + jitter) * dTheta;
+              float lt = clamp(tClosest + perpDist * tan(thetaS), tPrev, tNext);
+              vec3 lp = rayOrigin + rayDir * lt;
+
               float sigmaG = density > 0.0 ? evalHeightFogDensity(lp.y, density, baseHeight, heightFalloff) : 0.0;
               float sigmaL = 0.0;
               vec3 localAlbedoSum = vec3(0.0);
@@ -560,11 +569,13 @@ Shader "Environment/FogVolumetric" {
               #endif
 
               float sigmaTotal = sigmaG + sigmaL;
-              if (sigmaTotal > 1e-6) {
+              if (sigmaTotal > 1e-6 && ldt > 0.0) {
                 float stepExt = exp(-sigmaTotal * ldt);
+                float opticalStep = sigmaTotal * ldt;
+                float avgTrans = opticalStep > 1e-3 ? (1.0 - stepExt) / opticalStep : (1.0 - opticalStep * (0.5 - opticalStep * 0.16666667));
                 vec3 toLight = lightPos - lp;
                 float distSq = dot(toLight, toLight);
-                float atten = evalVolumetricLightAttenuation(distSq, range);
+                float rangeWindow = evalVolumetricRangeWindow(distSq, range);
                 vec3 dirToLight = toLight * inversesqrt(max(distSq, 1e-6));
                 float cosL = dot(rayDir, dirToLight);
 
@@ -580,11 +591,10 @@ Shader "Environment/FogVolumetric" {
                   }
                 #endif
 
-                totalScatter += stepLight * (trans * atten * (1.0 - stepExt));
+                totalScatter += stepLight * (trans * sigmaTotal * eqBase * rangeWindow * avgTrans);
                 trans *= stepExt;
               }
-              lt += ldt;
-              lp += lStep;
+              tPrev = tNext;
             }
           }
 
@@ -609,16 +619,25 @@ Shader "Environment/FogVolumetric" {
             vec3 lightColor = colorPen.rgb;
             vec3 baseColor = material_VLSpotBaseColor[li].rgb;
 
-            float segLen = segEnd - segStart;
-            float ldt = segLen / float(VL_LOCAL_STEPS);
             float ySeg0 = rayOrigin.y + rayDir.y * segStart;
             float trans = exp(-evalHeightOpticalDepth(yStart, ySeg0, segStart - tStart, density, baseHeight, heightFalloff));
 
-            float lt = segStart + jitter * ldt;
-            vec3 lp = rayOrigin + rayDir * lt;
-            vec3 lStep = rayDir * ldt;
+            float tClosest;
+            float perpDist;
+            float theta0;
+            float dTheta;
+            setupEquiAngularSpan(rayOrigin, rayDir, lightPos, segStart, segEnd, tClosest, perpDist, theta0, dTheta, float(VL_LOCAL_STEPS));
+            float eqBase = dTheta / perpDist;
+            float tPrev = segStart;
 
             for (int s = 0; s < VL_LOCAL_STEPS; s++) {
+              float thetaNext = theta0 + float(s + 1) * dTheta;
+              float tNext = (s == VL_LOCAL_STEPS - 1) ? segEnd : clamp(tClosest + perpDist * tan(thetaNext), tPrev, segEnd);
+              float ldt = max(tNext - tPrev, 0.0);
+              float thetaS = theta0 + (float(s) + jitter) * dTheta;
+              float lt = clamp(tClosest + perpDist * tan(thetaS), tPrev, tNext);
+              vec3 lp = rayOrigin + rayDir * lt;
+
               float sigmaG = density > 0.0 ? evalHeightFogDensity(lp.y, density, baseHeight, heightFalloff) : 0.0;
               float sigmaL = 0.0;
               vec3 localAlbedoSum = vec3(0.0);
@@ -628,7 +647,7 @@ Shader "Environment/FogVolumetric" {
               #endif
 
               float sigmaTotal = sigmaG + sigmaL;
-              if (sigmaTotal > 1e-6) {
+              if (sigmaTotal > 1e-6 && ldt > 0.0) {
                 float stepExt = exp(-sigmaTotal * ldt);
                 vec3 toLight = lightPos - lp;
                 float distSq = dot(toLight, toLight);
@@ -636,7 +655,9 @@ Shader "Environment/FogVolumetric" {
                 float spotCos = dot(-dirToLight, lightDir);
                 float spotAtten = smoothstep(penumbraCos, max(angleCos, penumbraCos + 1e-4), spotCos);
                 if (spotAtten > 0.0) {
-                  float atten = evalVolumetricLightAttenuation(distSq, range) * spotAtten;
+                  float opticalStep = sigmaTotal * ldt;
+                  float avgTrans = opticalStep > 1e-3 ? (1.0 - stepExt) / opticalStep : (1.0 - opticalStep * (0.5 - opticalStep * 0.16666667));
+                  float rangeWindow = evalVolumetricRangeWindow(distSq, range) * spotAtten;
                   float cosL = dot(rayDir, dirToLight);
 
                   vec3 stepLight = vec3(0.0);
@@ -651,12 +672,11 @@ Shader "Environment/FogVolumetric" {
                     }
                   #endif
 
-                  totalScatter += stepLight * (trans * atten * (1.0 - stepExt));
+                  totalScatter += stepLight * (trans * sigmaTotal * eqBase * rangeWindow * avgTrans);
                 }
                 trans *= stepExt;
               }
-              lt += ldt;
-              lp += lStep;
+              tPrev = tNext;
             }
           }
         #endif

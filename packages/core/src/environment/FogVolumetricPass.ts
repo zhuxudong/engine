@@ -532,7 +532,11 @@ export class FogVolumetricPass {
 
     const rtA = this._rtA!;
     const rtB = this._rtB!;
+    const rtATex = <Texture2D>rtA.getColorTexture(0);
     const material = this._material;
+
+    // Enforce Point sampling during bilateral passes to prevent cross-depth halo bleeding
+    rtATex.filterMode = TextureFilterMode.Point;
 
     // Pass 3: Unified 3D raymarch -> RGBA16F(inScatter.rgb, transmittance)
     Blitter._blitTexture(
@@ -547,52 +551,36 @@ export class FogVolumetricPass {
       RenderBufferLoadAction.DontCare
     );
 
-    let filteredTarget: RenderTarget;
-    if (isHigh) {
-      // High: two-pass separable 7-tap Cauchy bilateral blur (rtA -> rtB -> rtA)
-      Blitter._blitTexture(
-        engine,
-        <Texture2D>rtA.getColorTexture(0),
-        rtB,
-        0,
-        PipelineUtils.defaultViewport,
-        material,
-        4,
-        this._blurOffset.set(1, 1, 1 / lowW, 0),
-        RenderBufferLoadAction.DontCare
-      );
-      Blitter._blitTexture(
-        engine,
-        <Texture2D>rtB.getColorTexture(0),
-        rtA,
-        0,
-        PipelineUtils.defaultViewport,
-        material,
-        4,
-        this._blurOffset.set(1, 1, 0, 1 / lowH),
-        RenderBufferLoadAction.DontCare
-      );
-      filteredTarget = rtA;
-    } else {
-      // Medium (TBDR mobile default): single-pass 3x3 Cauchy bilateral blur (rtA -> rtB), saving 1 full FBO pass
-      Blitter._blitTexture(
-        engine,
-        <Texture2D>rtA.getColorTexture(0),
-        rtB,
-        0,
-        PipelineUtils.defaultViewport,
-        material,
-        4,
-        this._blurOffset.set(1, 1, 1 / lowW, 1 / lowH),
-        RenderBufferLoadAction.DontCare
-      );
-      filteredTarget = rtB;
-    }
+    // Pass 4a: Separable horizontal Cauchy bilateral blur
+    Blitter._blitTexture(
+      engine,
+      rtATex,
+      rtB,
+      0,
+      PipelineUtils.defaultViewport,
+      material,
+      4,
+      this._blurOffset.set(1, 1, 1 / lowW, 0),
+      RenderBufferLoadAction.DontCare
+    );
+
+    // Pass 4b: Separable vertical Cauchy bilateral blur
+    Blitter._blitTexture(
+      engine,
+      <Texture2D>rtB.getColorTexture(0),
+      rtA,
+      0,
+      PipelineUtils.defaultViewport,
+      material,
+      4,
+      this._blurOffset.set(1, 1, 0, 1 / lowH),
+      RenderBufferLoadAction.DontCare
+    );
 
     // Pass 5: 4-tap depth-aware bilateral upsample & premultiplied-transmittance composite onto colorTarget
     Blitter._blitTexture(
       engine,
-      <Texture2D>filteredTarget.getColorTexture(0),
+      rtATex,
       colorTarget,
       0,
       colorViewport,
@@ -601,6 +589,9 @@ export class FogVolumetricPass {
       undefined,
       RenderBufferLoadAction.Load
     );
+
+    // Switch volumetric texture to Bilinear for smooth Stage 6 transparent sampling
+    rtATex.filterMode = TextureFilterMode.Bilinear;
 
     // Publish volumetric buffer & LocalFogVolume chord bounds on camera.shaderData for Stage 6 transparent pass
     const targetW = colorTarget ? colorTarget.width : engine.canvas.width;
@@ -611,7 +602,7 @@ export class FogVolumetricPass {
     const rectY = colorViewport.y * targetH;
 
     const camShaderData = camera.shaderData;
-    camShaderData.setTexture(Camera._cameraVolumetricFogTextureProperty, rtA.getColorTexture(0));
+    camShaderData.setTexture(Camera._cameraVolumetricFogTextureProperty, rtATex);
     camShaderData.setVector4(
       Camera._cameraVolumetricScreenParamsProperty,
       this._cameraScreenParams.set(1 / rectW, 1 / rectH, -rectX / rectW, -rectY / rectH)
