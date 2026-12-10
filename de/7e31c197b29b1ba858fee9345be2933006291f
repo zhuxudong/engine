@@ -5,7 +5,7 @@ packages/core/src/environment/Environment.ts
 packages/core/src/environment/VolumetricCloud.ts
   h_171a11afaf879a 1-144
 packages/core/src/environment/VolumetricCloudPass.ts
-  h_171a11afaf879a 1-391
+  h_171a11afaf879a 1-391,1-24,26-391
 packages/core/src/environment/VolumetricCloudResources.ts
   h_171a11afaf879a 1-293
 packages/core/src/environment/index.ts
@@ -27,7 +27,7 @@ packages/shader/src/ShaderLibrary/PBR/LightDirectPBR.glsl
 packages/shader/src/ShaderLibrary/index.ts
   h_171a11afaf879a 13,76
 packages/shader/src/Shaders/Environment/VolumetricCloud.shader
-  h_171a11afaf879a 1-332
+  h_171a11afaf879a 1-332,1-47,49-90,92-114,116-118,120-149,151-210,213-217,219,221-227,228-237,239-246,250-263,265-266,268-332
 packages/shader/src/Shaders/index.ts
   h_171a11afaf879a 15,48
 tests/src/core/EnvironmentVolumetricCloud.test.ts
