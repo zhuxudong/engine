@@ -97,16 +97,22 @@
                     scene_EnvMapLight.mipMapLevel * 0.75
                 ).rgb * scene_EnvMapLight.specularIntensity;
             #elif defined(SCENE_USE_SH)
-                vec3 sh = scene_EnvSH[0] +
+                // Deconvolve Lambertian irradiance kernels per SH band (A0=PI, A1=2*PI/3, A2=PI/4)
+                // to recover exact directional sky radiance from scene_EnvSH.
+                vec3 l0 = scene_EnvSH[0] * 0.31830989;
+                vec3 l1 = (
                     scene_EnvSH[1] * rayDir.y +
                     scene_EnvSH[2] * rayDir.z +
-                    scene_EnvSH[3] * rayDir.x +
+                    scene_EnvSH[3] * rayDir.x
+                ) * 0.47746483;
+                vec3 l2 = (
                     scene_EnvSH[4] * (rayDir.y * rayDir.x) +
                     scene_EnvSH[5] * (rayDir.y * rayDir.z) +
                     scene_EnvSH[6] * (3.0 * rayDir.z * rayDir.z - 1.0) +
                     scene_EnvSH[7] * (rayDir.z * rayDir.x) +
-                    scene_EnvSH[8] * (rayDir.x * rayDir.x - rayDir.y * rayDir.y);
-                vec3 skyColor = max(sh, vec3(0.0)) * (scene_EnvMapLight.diffuseIntensity * 0.31830988618);
+                    scene_EnvSH[8] * (rayDir.x * rayDir.x - rayDir.y * rayDir.y)
+                ) * 1.27323954;
+                vec3 skyColor = max(l0 + l1 + l2, vec3(0.0)) * scene_EnvMapLight.diffuseIntensity;
             #else
                 vec3 skyColor = scene_EnvMapLight.diffuse * scene_EnvMapLight.diffuseIntensity;
             #endif

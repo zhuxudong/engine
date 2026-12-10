@@ -427,24 +427,36 @@ describe("Physical Height Fog (Stage A1)", () => {
     // Tint multiplier verified: red channel stays <= 0.5 despite 1.0 cubemap red
     expect(negZPixel[0]).to.be.lessThan(0.55);
 
-    // 2. SH ambient fallback when specularTexture is removed
+    // 2. SH ambient fallback when specularTexture is removed (verifies per-band A0/A1/A2 radiance deconvolution)
     scene.ambientLight.specularTexture = null;
     cube.destroy();
     const sh = new SphericalHarmonics3();
-    // Uniform SH radiance L = (0.4, 0.6, 0.8): c0 = L / (0.886227 / PI) = L * 3.544908
-    const scale = Math.PI / 0.886227;
-    sh.coefficients[0] = 0.4 * scale;
-    sh.coefficients[1] = 0.6 * scale;
-    sh.coefficients[2] = 0.8 * scale;
+    // Radiance L(dir) = (0.4, 0.6, 0.8) + (0.3, 0.0, -0.3) * dir.z
+    // c0 = L0 / Y0 (Y0 = 0.282095), c2 = L1 / Y10 (Y10 = 0.488603)
+    sh.coefficients[0] = 0.4 / 0.282095;
+    sh.coefficients[1] = 0.6 / 0.282095;
+    sh.coefficients[2] = 0.8 / 0.282095;
+    sh.coefficients[6] = 0.3 / 0.488603;
+    sh.coefficients[8] = -0.3 / 0.488603;
     scene.ambientLight.diffuseMode = DiffuseMode.SphericalHarmonics;
     scene.ambientLight.diffuseSphericalHarmonics = sh;
     scene.ambientLight.diffuseIntensity = 1.0;
     fog.color.set(1, 0.5, 1, 1);
 
-    const shPixel = readCenter();
-    expect(shPixel[0]).to.be.closeTo(0.4, 1e-2);
-    expect(shPixel[1]).to.be.closeTo(0.3, 1e-2); // 0.6 * 0.5 tint
-    expect(shPixel[2]).to.be.closeTo(0.8, 1e-2);
+    // Camera is currently looking along +Z (dir.z = +1) -> exact radiance (0.7, 0.6, 0.5) tinted by (1, 0.5, 1)
+    const shPosZPixel = readCenter();
+    expect(shPosZPixel[0]).to.be.closeTo(0.7, 1e-2);
+    expect(shPosZPixel[1]).to.be.closeTo(0.3, 1e-2);
+    expect(shPosZPixel[2]).to.be.closeTo(0.5, 1e-2);
+
+    // Looking along -Z (dir.z = -1) -> exact radiance (0.1, 0.6, 1.1) tinted by (1, 0.5, 1)
+    camera.entity.transform.lookAt(new Vector3(0, 0, -10));
+    planeEntity.transform.setPosition(0, 0, -10);
+    planeEntity.transform.setRotation(90, 0, 0);
+    const shNegZPixel = readCenter();
+    expect(shNegZPixel[0]).to.be.closeTo(0.1, 1e-2);
+    expect(shNegZPixel[1]).to.be.closeTo(0.3, 1e-2);
+    expect(shNegZPixel[2]).to.be.closeTo(1.1, 1e-2);
 
     // 3. SolidColor fallback: graceful ambient color + single deduplicated Logger.warn
     scene.ambientLight.diffuseMode = DiffuseMode.SolidColor;
