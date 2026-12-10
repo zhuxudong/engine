@@ -37,6 +37,64 @@ Shader "Sky/SkyProcedural" {
       VertexShader = SkyProceduralVertex;
       FragmentShader = SkyProceduralFragment;
 
+      #ifdef CAMERA_ATMOSPHERE
+        #include "ShaderLibrary/Environment/AtmosphereCommon.glsl"
+
+        struct Attributes {
+          vec4 POSITION;
+        };
+
+        struct Varyings {
+          vec3 v_ViewDir;
+        };
+
+        mat4 camera_VPMat;
+
+        Varyings SkyProceduralVertex(Attributes attributes) {
+          Varyings varyings;
+          gl_Position = camera_VPMat * vec4(attributes.POSITION.xyz, 1.0);
+          varyings.v_ViewDir = attributes.POSITION.xyz;
+          return varyings;
+        }
+
+        void SkyProceduralFragment(Varyings varyings) {
+          vec3 rayDir = normalize(varyings.v_ViewDir);
+          float camR = max(camera_AtmosphereCameraParams.x, scene_AtmosphereRadiiParams.x + 0.001);
+          vec3 col = sampleAtmosphereSkyView(camera_AtmosphereSkyViewLUT, rayDir, camR);
+
+          #if defined(MATERIAL_SUN_HIGH_QUALITY) || defined(MATERIAL_SUN_SIMPLE)
+            float intensity = scene_AtmosphereOzoneParams.w;
+            int lightCount = int(scene_AtmosphereGroundParams.w + 0.5);
+            if (lightCount > 0 && intensity > 0.0) {
+              float rb = scene_AtmosphereRadiiParams.x;
+              float sinHorizon = clamp(rb / camR, 0.0, 1.0);
+              float cosHorizon = -sqrt(max(0.0, 1.0 - sinHorizon * sinHorizon));
+              float horizonMask = smoothstep(cosHorizon - 0.002, cosHorizon + 0.002, rayDir.y);
+
+              if (horizonMask > 0.0) {
+                vec3 viewTransmittance = sampleAtmosphereTransmittance(camR, rayDir.y);
+                for (int k = 0; k < 2; k++) {
+                  if (k >= lightCount) break;
+                  vec3 lightDir = scene_AtmosphereLightDirs[k].xyz;
+                  float cosRadius = scene_AtmosphereLightDirs[k].w;
+                  if (cosRadius < 1.0) {
+                    float cosTheta = dot(rayDir, lightDir);
+                    float edgeWidth = max(fwidth(cosTheta) * 1.5, (1.0 - cosRadius) * 0.08);
+                    float diskMask = smoothstep(cosRadius - edgeWidth, cosRadius + edgeWidth, cosTheta);
+                    float halo = pow(max(cosTheta, 0.0), 384.0) * 0.45;
+                    float radial = clamp(sqrt(max(0.0, 1.0 - cosTheta * cosTheta)) / sqrt(max(1.0 - cosRadius * cosRadius, 1e-8)), 0.0, 1.0);
+                    float limb = mix(0.65, 1.0, pow(max(0.0, 1.0 - radial * radial), 0.35));
+                    col += scene_AtmosphereLightColors[k].rgb * viewTransmittance * (intensity * horizonMask * (20.0 * limb * diskMask + halo));
+                  }
+                }
+              }
+            }
+          #endif
+
+          gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
+        }
+      #else
+
       #define OUTER_RADIUS 1.025
       #define RAYLEIGH (mix(0.0, 0.0025, pow(material_AtmosphereThickness, 2.5)))
       #define MIE 0.0010
@@ -272,6 +330,7 @@ Shader "Sky/SkyProcedural" {
 
         gl_FragColor = vec4(col, 1.0);
       }
+      #endif
     }
   }
 }
