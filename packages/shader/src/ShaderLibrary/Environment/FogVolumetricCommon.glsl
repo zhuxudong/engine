@@ -49,6 +49,11 @@ float evalBilateralDepthWeight(float centerDepth, float sampleDepth) {
     return 1.0 / (1.0 + 144.0 * relDiff * relDiff);
 }
 
+// Converts a raw hardware depth sample to linear [0, 1] depth in camera space.
+float evalLinear01Depth(float rawDepth) {
+    return saturate(remapDepthBufferEyeDepth(rawDepth) / max(camera_ProjectionParams.z, 1e-4));
+}
+
 // Clamps a ray segment [tStart, tEnd] to a bounding sphere; radius <= 0 leaves span unchanged.
 bool intersectRaySphereSpan(
     vec3 rayOrigin,
@@ -75,6 +80,24 @@ bool intersectRaySphereSpan(
         segEnd = min(tEnd, -b + sq);
     }
     return segEnd > segStart;
+}
+
+// Evaluates local density inside a normalized local-space volume (q in [-1, 1]^3).
+// Designed as a clean extension point for future 3D density texture sampling.
+float evalLocalFogVolumeShapeDensity(
+    vec3 q,
+    float peakDensity,
+    float shape,
+    float edgeFalloff,
+    float heightFalloff
+) {
+    float distNorm = shape > 0.5 ? length(q) : max(max(abs(q.x), abs(q.y)), abs(q.z));
+    if (distNorm >= 1.0) {
+        return 0.0;
+    }
+    float edgeWeight = edgeFalloff > 1e-4 ? smoothstep(1.0, max(1.0 - edgeFalloff, 0.0), distNorm) : 1.0;
+    float heightWeight = heightFalloff > 1e-4 ? exp(-heightFalloff * (q.y * 0.5 + 0.5) * 4.0) : 1.0;
+    return peakDensity * edgeWeight * heightWeight;
 }
 
 // Reconstruct world-space ray origin, unit direction, scene hit distance, and linear01 depth from screen UV.
