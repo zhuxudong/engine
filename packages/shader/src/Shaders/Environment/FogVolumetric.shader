@@ -767,21 +767,17 @@ Shader "Environment/FogVolumetric" {
         #else
           // Single-pass 13-tap radius-2 Cauchy bilateral diamond for Medium tier (5x5 IGN footprint in 1 FBO pass)
           float w0 = 0.12;
-          sum *= w0;
+          vec4 sum = center * w0;
           float totalWeight = w0;
           for (int oy = -2; oy <= 2; oy++) {
             for (int ox = -2; ox <= 2; ox++) {
               int manhattan = (ox < 0 ? -ox : ox) + (oy < 0 ? -oy : oy);
               if (manhattan == 0 || manhattan > 2) continue;
               float spatialW = manhattan == 1 ? 0.10 : ((ox == 0 || oy == 0) ? 0.04 : 0.08);
-              vec4 sp = texture2D(renderer_BlitTexture, uv + vec2(float(ox), float(oy)) * stepUV);
-              #ifdef FOG_VL_LOCAL_LIGHTS
-                float w = spatialW * evalBilateralDepthWeight(centerDepth, sp.a);
-                sum += sp.rgb * w;
-              #else
-                float w = spatialW * evalBilateralDepthWeight(centerDepth, sp.g);
-                sum += sp.r * w;
-              #endif
+              vec2 uvS = uv + vec2(float(ox), float(oy)) * stepUV;
+              float dS = evalLinear01Depth(texture2D(camera_DepthTexture, uvS).r);
+              float w = spatialW * evalBilateralDepthWeight(centerDepth, dS);
+              sum += texture2D(renderer_BlitTexture, uvS) * w;
               totalWeight += w;
             }
           }
