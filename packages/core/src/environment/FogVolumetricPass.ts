@@ -443,7 +443,14 @@ export class FogVolumetricPass {
 
     const engine = this._engine;
     const rhi = engine._hardwareRenderer;
-    if (!rhi.supportsRenderTargetColorFormat(TextureFormat.R16G16B16A16_SFloat)) {
+    const needTransmittance = (activeGlobal && fog.maxOpacity > 0) || hasLocalVolumes;
+    let format: TextureFormat | null = null;
+    if (!needTransmittance && rhi.supportsRenderTargetColorFormat(TextureFormat.R11G11B10_UFloat)) {
+      format = TextureFormat.R11G11B10_UFloat;
+    } else if (rhi.supportsRenderTargetColorFormat(TextureFormat.R16G16B16A16_SFloat)) {
+      format = TextureFormat.R16G16B16A16_SFloat;
+    }
+    if (format === null) {
       if (!this._formatWarned) {
         this._formatWarned = true;
         Logger.warn(
@@ -460,7 +467,7 @@ export class FogVolumetricPass {
     const { width: vpW, height: vpH } = camera.pixelViewport;
     const lowW = Math.max(16, Math.round(vpW * scaleFactor));
     const lowH = Math.max(16, Math.round(vpH * scaleFactor));
-    this._ensurePingPongTargets(lowW, lowH, TextureFormat.R16G16B16A16_SFloat, TextureFilterMode.Point);
+    this._ensurePingPongTargets(lowW, lowH, format, TextureFilterMode.Point);
 
     Matrix.multiply(camera.projectionMatrix, camera.viewMatrix, this._viewProjMat);
     Matrix.invert(this._viewProjMat, this._invViewProjMat);
@@ -533,12 +540,14 @@ export class FogVolumetricPass {
     const rtA = this._rtA!;
     const rtB = this._rtB!;
     const rtATex = <Texture2D>rtA.getColorTexture(0);
+    const rtBTex = <Texture2D>rtB.getColorTexture(0);
     const material = this._material;
 
     // Enforce Point sampling during bilateral passes to prevent cross-depth halo bleeding
     rtATex.filterMode = TextureFilterMode.Point;
+    rtBTex.filterMode = TextureFilterMode.Point;
 
-    // Pass 3: Unified 3D raymarch -> RGBA16F(inScatter.rgb, transmittance)
+    // Pass 3: Unified 3D raymarch -> RGBA16F(inScatter.rgb, transmittance) or R11G11B10F(inScatter.rgb)
     Blitter._blitTexture(
       engine,
       engine._basicResources.whiteTexture2D,
@@ -551,36 +560,52 @@ export class FogVolumetricPass {
       RenderBufferLoadAction.DontCare
     );
 
-    // Pass 4a: Separable horizontal Cauchy bilateral blur
-    Blitter._blitTexture(
-      engine,
-      rtATex,
-      rtB,
-      0,
-      PipelineUtils.defaultViewport,
-      material,
-      4,
-      this._blurOffset.set(1, 1, 1 / lowW, 0),
-      RenderBufferLoadAction.DontCare
-    );
-
-    // Pass 4b: Separable vertical Cauchy bilateral blur
-    Blitter._blitTexture(
-      engine,
-      <Texture2D>rtB.getColorTexture(0),
-      rtA,
-      0,
-      PipelineUtils.defaultViewport,
-      material,
-      4,
-      this._blurOffset.set(1, 1, 0, 1 / lowH),
-      RenderBufferLoadAction.DontCare
-    );
+    let filteredTex: Texture2D;
+    if (isHigh) {
+      // High: two-pass separable 7-tap Cauchy bilateral blur (rtA -> rtB -> rtA)
+      Blitter._blitTexture(
+        engine,
+        rtATex,
+        rtB,
+        0,
+        PipelineUtils.defaultViewport,
+        material,
+        4,
+        this._blurOffset.set(1, 1, 1 / lowW, 0),
+        RenderBufferLoadAction.DontCare
+      );
+      Blitter._blitTexture(
+        engine,
+        rtBTex,
+        rtA,
+        0,
+        PipelineUtils.defaultViewport,
+        material,
+        4,
+        this._blurOffset.set(1, 1, 0, 1 / lowH),
+        RenderBufferLoadAction.DontCare
+      );
+      filteredTex = rtATex;
+    } else {
+      // Medium (TBDR mobile default): single-pass 3x3 Cauchy bilateral blur (rtA -> rtB), saving 1 full FBO pass
+      Blitter._blitTexture(
+        engine,
+        rtATex,
+        rtB,
+        0,
+        PipelineUtils.defaultViewport,
+        material,
+        4,
+        this._blurOffset.set(1, 1, 1 / lowW, 1 / lowH),
+        RenderBufferLoadAction.DontCare
+      );
+      filteredTex = rtBTex;
+    }
 
     // Pass 5: 4-tap depth-aware bilateral upsample & premultiplied-transmittance composite onto colorTarget
     Blitter._blitTexture(
       engine,
-      rtATex,
+      filteredTex,
       colorTarget,
       0,
       colorViewport,
@@ -590,8 +615,8 @@ export class FogVolumetricPass {
       RenderBufferLoadAction.Load
     );
 
-    // Switch volumetric texture to Bilinear for smooth Stage 6 transparent sampling
-    rtATex.filterMode = TextureFilterMode.Bilinear;
+    // Switch published volumetric texture to Bilinear for smooth Stage 6 transparent sampling
+    filteredTex.filterMode = TextureFilterMode.Bilinear;
 
     // Publish volumetric buffer & LocalFogVolume chord bounds on camera.shaderData for Stage 6 transparent pass
     const targetW = colorTarget ? colorTarget.width : engine.canvas.width;
@@ -602,7 +627,7 @@ export class FogVolumetricPass {
     const rectY = colorViewport.y * targetH;
 
     const camShaderData = camera.shaderData;
-    camShaderData.setTexture(Camera._cameraVolumetricFogTextureProperty, rtATex);
+    camShaderData.setTexture(Camera._cameraVolumetricFogTextureProperty, filteredTex);
     camShaderData.setVector4(
       Camera._cameraVolumetricScreenParamsProperty,
       this._cameraScreenParams.set(1 / rectW, 1 / rectH, -rectX / rectW, -rectY / rectH)

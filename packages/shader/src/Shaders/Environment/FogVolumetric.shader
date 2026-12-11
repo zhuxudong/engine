@@ -278,7 +278,10 @@ Shader "Environment/FogVolumetric" {
 
         void sampleAllLocalVolumes(
           vec3 posWS,
+          float t,
           int lfvCount,
+          float lfvTMin[8],
+          float lfvTMax[8],
           out float totalSigma,
           out vec3 weightedAlbedo,
           out float weightedG
@@ -288,6 +291,7 @@ Shader "Environment/FogVolumetric" {
           weightedG = 0.0;
           for (int vi = 0; vi < 8; vi++) {
             if (vi >= lfvCount) break;
+            if (t < lfvTMin[vi] || t > lfvTMax[vi]) continue;
             vec3 q = vec3(
               dot(material_LFVRow0[vi].xyz, posWS) + material_LFVRow0[vi].w,
               dot(material_LFVRow1[vi].xyz, posWS) + material_LFVRow1[vi].w,
@@ -353,22 +357,31 @@ Shader "Environment/FogVolumetric" {
 
         #ifdef FOG_VL_LOCAL_VOLUMES
           int lfvCount = int(material_LFVCount + 0.5);
-          #ifndef FOG_VL_GLOBAL_FOG
-            // Tight ray span over intersecting LocalFogVolume bounding spheres when global fog is inactive
-            float tightMin = sceneDist;
-            float tightMax = 0.0;
-            bool hitAnyVolume = false;
-            for (int vi = 0; vi < 8; vi++) {
-              if (vi >= lfvCount) break;
-              vec4 b = material_LFVBounds[vi];
-              float s0;
-              float s1;
-              if (intersectRaySphereSpan(rayOrigin, rayDir, b.xyz, b.w, 0.0, sceneDist, s0, s1)) {
-                tightMin = min(tightMin, s0);
-                tightMax = max(tightMax, s1);
-                hitAnyVolume = true;
-              }
+          float lfvTMin[8];
+          float lfvTMax[8];
+          bool hitAnyVolume = false;
+          float tightMin = sceneDist;
+          float tightMax = 0.0;
+          float lfvSpanEnd = sceneDist;
+          #ifdef FOG_VL_GLOBAL_FOG
+            lfvSpanEnd = tEnd;
+          #endif
+          for (int vi = 0; vi < 8; vi++) {
+            lfvTMin[vi] = 0.0;
+            lfvTMax[vi] = -1.0;
+            if (vi >= lfvCount) continue;
+            vec4 b = material_LFVBounds[vi];
+            float s0;
+            float s1;
+            if (intersectRaySphereSpan(rayOrigin, rayDir, b.xyz, b.w, 0.0, lfvSpanEnd, s0, s1)) {
+              lfvTMin[vi] = s0;
+              lfvTMax[vi] = s1;
+              tightMin = min(tightMin, s0);
+              tightMax = max(tightMax, s1);
+              hitAnyVolume = true;
             }
+          }
+          #ifndef FOG_VL_GLOBAL_FOG
             if (!hitAnyVolume || tightMax <= tightMin) {
               gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
               return;
@@ -420,19 +433,22 @@ Shader "Environment/FogVolumetric" {
             #endif
           #endif
 
-          bool uniformHeight = heightFalloff <= 1e-6;
-          float hArg0 = heightFalloff * (posWS.y - baseHeight);
-          float hArg1 = heightFalloff * (posWS.y + stepVec.y * float(VL_DIR_STEPS - 1) - baseHeight);
-          bool useGeometricHeight = !uniformHeight && min(hArg0, hArg1) > -35.0 && max(hArg0, hArg1) < 70.0;
-          float heightDecayStep = useGeometricHeight ? exp(-heightFalloff * stepVec.y) : 1.0;
-          float sigma = uniformHeight ? density : (useGeometricHeight ? density * exp(-hArg0) : 0.0);
-          float uniformStepExt = uniformHeight ? exp(-density * dt) : 1.0;
+          #ifdef FOG_VL_GLOBAL_FOG
+            bool hasGlobalDensity = density > 0.0;
+            bool uniformGlobalHeight = heightFalloff <= 1e-6;
+            float hArg0 = heightFalloff * (posWS.y - baseHeight);
+            float hArg1 = heightFalloff * (posWS.y + stepVec.y * float(VL_DIR_STEPS - 1) - baseHeight);
+            bool useGeomHeight = hasGlobalDensity && !uniformGlobalHeight && min(hArg0, hArg1) > -35.0 && max(hArg0, hArg1) < 70.0;
+            float heightDecayStep = useGeomHeight ? exp(-heightFalloff * stepVec.y) : 1.0;
+            float sigmaGCur = hasGlobalDensity ? (uniformGlobalHeight ? density : (useGeomHeight ? density * exp(-hArg0) : 0.0)) : 0.0;
+            float uniformStepExtG = (hasGlobalDensity && uniformGlobalHeight) ? exp(-density * dt) : 1.0;
+          #endif
 
           for (int i = 0; i < VL_DIR_STEPS; i++) {
             float sigmaG = 0.0;
             #ifdef FOG_VL_GLOBAL_FOG
-              if (density > 0.0) {
-                sigmaG = evalHeightFogDensity(posWS.y, density, baseHeight, heightFalloff);
+              if (hasGlobalDensity) {
+                sigmaG = (uniformGlobalHeight || useGeomHeight) ? sigmaGCur : evalHeightFogDensity(posWS.y, density, baseHeight, heightFalloff);
               }
             #endif
 
@@ -440,7 +456,9 @@ Shader "Environment/FogVolumetric" {
             vec3 localAlbedoSum = vec3(0.0);
             float localGSum = 0.0;
             #ifdef FOG_VL_LOCAL_VOLUMES
-              sampleAllLocalVolumes(posWS, lfvCount, sigmaL, localAlbedoSum, localGSum);
+              if (hitAnyVolume) {
+                sampleAllLocalVolumes(posWS, t, lfvCount, lfvTMin, lfvTMax, sigmaL, localAlbedoSum, localGSum);
+              }
             #endif
 
             float shadow = 1.0;
@@ -463,7 +481,7 @@ Shader "Environment/FogVolumetric" {
 
             #ifdef FOG_VL_GLOBAL_FOG
               if (sigmaG > 1e-6) {
-                float stepExtG = exp(-sigmaG * dt);
+                float stepExtG = uniformGlobalHeight ? uniformStepExtG : exp(-sigmaG * dt);
                 float prevG = max(transGlobal, minGlobalTrans);
                 float nextRawG = transGlobal * stepExtG;
                 float nextG = max(nextRawG, minGlobalTrans);
@@ -506,8 +524,17 @@ Shader "Environment/FogVolumetric" {
               }
             #endif
 
+            if (transLocal < 0.004 && transShaft < 0.004 && max(transGlobal, minGlobalTrans) * transLocal < 0.004) {
+              break;
+            }
+
             t += dt;
             posWS += stepVec;
+            #ifdef FOG_VL_GLOBAL_FOG
+              if (useGeomHeight) {
+                sigmaGCur *= heightDecayStep;
+              }
+            #endif
             #ifdef FOG_VL_DIRECT_LIGHT
               #ifdef FOG_VL_DIRECT_SHADOW
                 #if SCENE_SHADOW_CASCADED_COUNT == 1
@@ -565,7 +592,9 @@ Shader "Environment/FogVolumetric" {
               vec3 localAlbedoSum = vec3(0.0);
               float localGSum = 0.0;
               #ifdef FOG_VL_LOCAL_VOLUMES
-                sampleAllLocalVolumes(lp, lfvCount, sigmaL, localAlbedoSum, localGSum);
+                if (hitAnyVolume) {
+                  sampleAllLocalVolumes(lp, lt, lfvCount, lfvTMin, lfvTMax, sigmaL, localAlbedoSum, localGSum);
+                }
               #endif
 
               float sigmaTotal = sigmaG + sigmaL;
@@ -643,7 +672,9 @@ Shader "Environment/FogVolumetric" {
               vec3 localAlbedoSum = vec3(0.0);
               float localGSum = 0.0;
               #ifdef FOG_VL_LOCAL_VOLUMES
-                sampleAllLocalVolumes(lp, lfvCount, sigmaL, localAlbedoSum, localGSum);
+                if (hitAnyVolume) {
+                  sampleAllLocalVolumes(lp, lt, lfvCount, lfvTMin, lfvTMax, sigmaL, localAlbedoSum, localGSum);
+                }
               #endif
 
               float sigmaTotal = sigmaG + sigmaL;
@@ -723,18 +754,14 @@ Shader "Environment/FogVolumetric" {
             vec2 offset = stepUV * float(i);
             float spatialW = weights[i - 1];
 
-            vec4 sp = texture2D(renderer_BlitTexture, uv + offset);
-            vec4 sn = texture2D(renderer_BlitTexture, uv - offset);
+            vec2 uvp = uv + offset;
+            vec2 uvn = uv - offset;
+            float dp = evalLinear01Depth(texture2D(camera_DepthTexture, uvp).r);
+            float dn = evalLinear01Depth(texture2D(camera_DepthTexture, uvn).r);
+            float wp = spatialW * evalBilateralDepthWeight(centerDepth, dp);
+            float wn = spatialW * evalBilateralDepthWeight(centerDepth, dn);
 
-            #ifdef FOG_VL_LOCAL_LIGHTS
-              float wp = spatialW * evalBilateralDepthWeight(centerDepth, sp.a);
-              float wn = spatialW * evalBilateralDepthWeight(centerDepth, sn.a);
-              sum += sp.rgb * wp + sn.rgb * wn;
-            #else
-              float wp = spatialW * evalBilateralDepthWeight(centerDepth, sp.g);
-              float wn = spatialW * evalBilateralDepthWeight(centerDepth, sn.g);
-              sum += sp.r * wp + sn.r * wn;
-            #endif
+            sum += texture2D(renderer_BlitTexture, uvp) * wp + texture2D(renderer_BlitTexture, uvn) * wn;
             totalWeight += wp + wn;
           }
         #else
@@ -759,21 +786,6 @@ Shader "Environment/FogVolumetric" {
             }
           }
         #endif
-
-        for (int i = 1; i <= RADIUS; i++) {
-          vec2 offset = stepUV * float(i);
-          float spatialW = weights[i - 1];
-
-          vec2 uvp = uv + offset;
-          vec2 uvn = uv - offset;
-          float dp = evalLinear01Depth(texture2D(camera_DepthTexture, uvp).r);
-          float dn = evalLinear01Depth(texture2D(camera_DepthTexture, uvn).r);
-          float wp = spatialW * evalBilateralDepthWeight(centerDepth, dp);
-          float wn = spatialW * evalBilateralDepthWeight(centerDepth, dn);
-
-          sum += texture2D(renderer_BlitTexture, uvp) * wp + texture2D(renderer_BlitTexture, uvn) * wn;
-          totalWeight += wp + wn;
-        }
 
         gl_FragColor = sum / max(totalWeight, 1e-5);
       }
