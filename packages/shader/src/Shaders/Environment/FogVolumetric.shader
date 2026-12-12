@@ -249,6 +249,49 @@ Shader "Environment/FogVolumetric" {
             return 1.0;
           }
         #endif
+        #ifdef SCENE_CLOUD_SHADOW
+          sampler2D scene_CloudDirectionCache;
+          vec4 scene_CloudShadowOrigin;
+          vec4 scene_CloudShadowSunDir;
+          vec4 scene_CloudLayerParams;
+
+          float sampleVolumetricCloudShadow(vec3 positionWS) {
+            float strength = scene_CloudShadowOrigin.w;
+            float ready = scene_CloudLayerParams.w;
+            if (strength <= 1e-4 || ready < 0.5) {
+              return 1.0;
+            }
+            vec3 sunDir = scene_CloudShadowSunDir.xyz;
+            if (sunDir.y <= 1e-3) {
+              return 1.0 - strength;
+            }
+            float planetR = scene_CloudLayerParams.x;
+            float cloudBase = scene_CloudLayerParams.y;
+            vec3 origin = scene_CloudShadowOrigin.xyz;
+            vec3 center = vec3(origin.x, -planetR, origin.z);
+            vec3 oc = positionWS - center;
+            float r = planetR + cloudBase;
+            float b = dot(oc, sunDir);
+            float c = dot(oc, oc) - r * r;
+            float disc = b * b - c;
+            if (disc < 0.0) {
+              return 1.0;
+            }
+            float hitDist = max(-b + sqrt(disc), 0.0);
+            vec3 cloudPoint = positionWS + sunDir * hitDist;
+            vec3 relDir = cloudPoint - origin;
+            if (relDir.y <= 1e-3) {
+              return 1.0;
+            }
+            vec3 relRay = normalize(relDir);
+            vec2 octD = relRay.xz / max(abs(relRay.x) + max(relRay.y, 0.0) + abs(relRay.z), 1e-5);
+            vec2 uv = vec2(octD.x + octD.y, octD.x - octD.y) * 0.5 + 0.5;
+            float halfTexel = 0.5 * scene_CloudShadowSunDir.w;
+            uv = clamp(uv, vec2(halfTexel), vec2(1.0 - halfTexel));
+            float cloudAlpha = texture2D(scene_CloudDirectionCache, uv).a;
+            return clamp(1.0 - cloudAlpha * strength, 0.0, 1.0);
+          }
+        #endif
       #endif
 
       #ifdef FOG_VL_LOCAL_LIGHTS
@@ -463,18 +506,23 @@ Shader "Environment/FogVolumetric" {
 
             float shadow = 1.0;
             #ifdef FOG_VL_DIRECT_LIGHT
-              #ifdef FOG_VL_DIRECT_SHADOW
+              #if defined(FOG_VL_DIRECT_SHADOW) || defined(SCENE_CLOUD_SHADOW)
                 if (sigmaG > 1e-6 || sigmaL > 1e-6) {
-                  #if SCENE_SHADOW_CASCADED_COUNT > 1
-                    int cascade = computeVolumetricCascade(posWS);
-                    if (cascade != prevCascade) {
-                      prevCascade = cascade;
-                      mat4 shadowMat = scene_ShadowMatrices[cascade];
-                      scPos = (shadowMat * vec4(posWS, 1.0)).xyz;
-                      scStep = (shadowMat * vec4(stepVec, 0.0)).xyz;
-                    }
+                  #ifdef FOG_VL_DIRECT_SHADOW
+                    #if SCENE_SHADOW_CASCADED_COUNT > 1
+                      int cascade = computeVolumetricCascade(posWS);
+                      if (cascade != prevCascade) {
+                        prevCascade = cascade;
+                        mat4 shadowMat = scene_ShadowMatrices[cascade];
+                        scPos = (shadowMat * vec4(posWS, 1.0)).xyz;
+                        scStep = (shadowMat * vec4(stepVec, 0.0)).xyz;
+                      }
+                    #endif
+                    shadow = sampleVolumetricShadow(posWS, scPos);
                   #endif
-                  shadow = sampleVolumetricShadow(posWS, scPos);
+                  #ifdef SCENE_CLOUD_SHADOW
+                    shadow *= sampleVolumetricCloudShadow(posWS);
+                  #endif
                 }
               #endif
             #endif
@@ -492,9 +540,9 @@ Shader "Environment/FogVolumetric" {
                   totalScatter += globalAmbientColor * (transLocal * deltaG);
                 }
 
-                // Directional sun volumetric shafts in global medium (works even when maxOpacity == 0)
+                // Directional sun volumetric shafts in global medium (works with CSM shadows and/or volumetric cloud shadows)
                 #ifdef FOG_VL_DIRECT_LIGHT
-                  #ifdef FOG_VL_DIRECT_SHADOW
+                  #if defined(FOG_VL_DIRECT_SHADOW) || defined(SCENE_CLOUD_SHADOW)
                     float farFade = 1.0 - smoothstep(fadeStart, maxDist, t);
                     totalScatter += material_SunScatterColor.rgb * (transShaft * transLocal * shadow * globalSunPhase * farFade * (1.0 - stepExtG));
                   #endif

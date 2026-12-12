@@ -409,16 +409,17 @@ export class FogVolumetricPass {
     this._localDepthWarned = false;
 
     const hasShadows = scene.castShadows && !!sunlight && sunlight.shadowType !== ShadowType.None;
+    const hasCloudShadow = camera.shaderData._macroCollection.isEnable(FogVolumetricPass._cloudShadowMacro);
     let useDirectShadow = false;
     let useDirect = false;
 
     if (wantDirect) {
-      if (hasShadows) {
+      if (hasShadows || hasCloudShadow) {
         useDirect = true;
-        useDirectShadow = true;
+        useDirectShadow = hasShadows;
         this._shadowWarned = false;
       } else {
-        // Directional shafts in global Medium/High require CSM shadows (warn once, never mutate/downgrade)
+        // Directional shafts in global Medium/High require CSM shadows or volumetric cloud shadows
         if (includeGlobalFog && fog.scatteringIntensity > 0) {
           if (!this._shadowWarned) {
             this._shadowWarned = true;
@@ -435,7 +436,10 @@ export class FogVolumetricPass {
     }
 
     const activeGlobal =
-      wantGlobalExtinction || (includeGlobalFog && fog.scatteringIntensity > 0 && (useDirectShadow || hasLocalLights));
+      wantGlobalExtinction ||
+      (includeGlobalFog &&
+        fog.scatteringIntensity > 0 &&
+        (useDirectShadow || (wantDirect && hasCloudShadow) || hasLocalLights));
     if (!activeGlobal && !hasLocalVolumes) {
       this.release(camera);
       return false;
@@ -587,7 +591,7 @@ export class FogVolumetricPass {
       );
       filteredTex = rtATex;
     } else {
-      // Medium (TBDR mobile default): single-pass 3x3 Cauchy bilateral blur (rtA -> rtB), saving 1 full FBO pass
+      // Medium (TBDR mobile default): single-pass 13-tap radius-2 Cauchy bilateral diamond (rtA -> rtB)
       Blitter._blitTexture(
         engine,
         rtATex,
